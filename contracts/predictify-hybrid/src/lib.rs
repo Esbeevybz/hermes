@@ -90,7 +90,7 @@ mod versioning;
 mod voting;
 mod voting_delegation;
 mod voting_delegation_integration;
-mod market_analytics;
+pub mod market_analytics;
 mod performance_benchmarks;
 mod disputes;
 mod edge_cases;
