@@ -103,6 +103,10 @@ impl ErrorDefinition {
 /// |               |            | 410–419    | cap enforcement     |
 /// |               |            | 420–429    | arithmetic guards   |
 /// |               |            | 430–499    | reserved            |
+/// | auction       | 500–599    | 501–509    | auth / initialization |
+/// |               |            | 510–519    | data validation     |
+/// |               |            | 520–529    | state transitions   |
+/// |               |            | 530–539    | arithmetic guards   |
 /// | (etc.)        | (etc.)     | (etc.)     | (etc.)              |
 ///
 /// # Deployment Record
@@ -285,6 +289,47 @@ pub fn all_errors() -> Vec<ErrorDefinition> {
             .with_range(420, 429),
         ErrorDefinition::new(421, "Underflow", "An arithmetic underflow was detected; a counter decrement was attempted on a zero-valued count.")
             .with_range(420, 429),
+
+        // =====================================================================
+        // AUCTION CONTRACT ERRORS (codes 500–599)
+        // =====================================================================
+        // Scope: auction
+        // Ranges: 501–509 (auth / initialization), 510–519 (data validation),
+        //         520–529 (state transitions), 530–539 (arithmetic guards)
+
+        // ----- Auth / initialization (501–509) -----
+        ErrorDefinition::new(501, "Unauthorized", "Caller is not authorized for this action.")
+            .with_range(501, 509),
+        ErrorDefinition::new(502, "NotInitialized", "Contract has not been initialized; call `initialize` first.")
+            .with_range(501, 509),
+        ErrorDefinition::new(503, "AlreadyInitialized", "Contract has already been initialized.")
+            .with_range(501, 509),
+
+        // ----- Data validation (510–519) -----
+        ErrorDefinition::new(510, "AuctionNotFound", "The specified auction does not exist.")
+            .with_range(510, 519),
+        ErrorDefinition::new(511, "InvalidBidAmount", "The bid amount is invalid or below the reserve price.")
+            .with_range(510, 519),
+        ErrorDefinition::new(512, "InvalidTimeRange", "The auction time range is invalid (e.g. end <= start).")
+            .with_range(510, 519),
+        ErrorDefinition::new(513, "BidTooLow", "The bid is lower than the current highest bid.")
+            .with_range(510, 519),
+
+        // ----- State transitions (520–529) -----
+        ErrorDefinition::new(520, "AuctionNotActive", "The auction is not currently active for bidding.")
+            .with_range(520, 529),
+        ErrorDefinition::new(521, "AuctionAlreadyFinalized", "The auction has already been finalized.")
+            .with_range(520, 529),
+        ErrorDefinition::new(522, "BiddingClosed", "The bidding period has closed.")
+            .with_range(520, 529),
+        ErrorDefinition::new(523, "CannotCancelFinalized", "Cannot cancel an auction that has already been finalized.")
+            .with_range(520, 529),
+
+        // ----- Arithmetic guards (530–539) -----
+        ErrorDefinition::new(530, "Overflow", "An arithmetic overflow occurred.")
+            .with_range(530, 539),
+        ErrorDefinition::new(531, "Underflow", "An arithmetic underflow occurred.")
+            .with_range(530, 539),
     ]
 }
 
@@ -386,6 +431,23 @@ mod tests {
         assert!(find_by_code(412).is_some(), "monitor SubscriptionCapExceeded (412) must be defined");
         assert!(find_by_code(420).is_some(), "monitor Overflow (420) must be defined");
         assert!(find_by_code(421).is_some(), "monitor Underflow (421) must be defined");
+    }
+
+    #[test]
+    fn auction_errors_are_defined() {
+        assert!(find_by_code(501).is_some(), "auction Unauthorized (501) must be defined");
+        assert!(find_by_code(502).is_some(), "auction NotInitialized (502) must be defined");
+        assert!(find_by_code(503).is_some(), "auction AlreadyInitialized (503) must be defined");
+        assert!(find_by_code(510).is_some(), "auction AuctionNotFound (510) must be defined");
+        assert!(find_by_code(511).is_some(), "auction InvalidBidAmount (511) must be defined");
+        assert!(find_by_code(512).is_some(), "auction InvalidTimeRange (512) must be defined");
+        assert!(find_by_code(513).is_some(), "auction BidTooLow (513) must be defined");
+        assert!(find_by_code(520).is_some(), "auction AuctionNotActive (520) must be defined");
+        assert!(find_by_code(521).is_some(), "auction AuctionAlreadyFinalized (521) must be defined");
+        assert!(find_by_code(522).is_some(), "auction BiddingClosed (522) must be defined");
+        assert!(find_by_code(523).is_some(), "auction CannotCancelFinalized (523) must be defined");
+        assert!(find_by_code(530).is_some(), "auction Overflow (530) must be defined");
+        assert!(find_by_code(531).is_some(), "auction Underflow (531) must be defined");
     }
 
     #[test]

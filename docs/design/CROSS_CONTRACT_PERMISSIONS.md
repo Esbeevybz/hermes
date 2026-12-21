@@ -1,72 +1,42 @@
 # Cross-Contract Permission Model
 
-## Scope
+This document maps production cross-contract calls in the workspace, the trust
+assumptions they make, and the checks performed before invocation. Test-only
+client calls are excluded. Soroban rolls back the invoking transaction if a
+non-optional contract call traps; a successful call still relies on the
+destination implementing the expected interface correctly.
 
-This document inventories the cross-contract invocations in the contract
-sources and records the trust assumption and checks performed before each
-invocation. It covers direct `Env::invoke_contract` and
-`Env::try_invoke_contract` sites under `contracts/*/src`, along with the
-unresolved markets-version helper reference; internal calls within a contract
-are not cross-contract calls.
+## Call map
 
-## Oracle registry
+| Caller | Destination and operation | Trust assumed | Checks before invocation |
+|--------|---------------------------|---------------|--------------------------|
+| `markets` | Configured token contract: `transfer` for deposits, refunds, and payouts | `TokenAddress` is a compatible, trusted Stellar Asset Contract (SAC). Its address is selected by an initialized admin; the contract does not verify its code or token identity. | Deposits require user auth, a positive amount, and checked balance arithmetic. Refunds require an authenticated claimant, a cancelled market, an existing bet, and no prior refund. Payouts require an authenticated claimant and a valid unclaimed bet; the claimed marker is written before the external transfer to prevent re-entrant double claims. |
+| `predictify-hybrid` | Stored `TokenID`: `decimals`, `transfer`, and `balance` through `MarketUtils` and the betting/resolution paths. The private token helper module also defines `transfer`, `approve`, `transfer_from`, `balance`, and `allowance` calls. | `TokenID` and `Asset.contract` are trusted configuration; the token clients do not verify contract code or identity. `get_token_client` checks only that `TokenID` exists. | Entrypoints apply their own auth, market, and amount checks. `re_verify_token` requires primary-admin authorization and compares on-chain decimals with the declared value. In the private helper API, `transfer`/`approve` require source auth and `transfer_from` requires spender auth; read calls have no caller-auth check. The helpers do not themselves enforce the asset allowlist. |
+| `predictify-hybrid` | Stored token contract: `transfer` for dispute stakes and refunds | The address in `TokenStorage` is trusted configuration; these call sites do not check a code hash or token identity. | Voting requires user auth and a positive stake. Refund calls occur after admin/market-resolution validation and a computed oracle overturn. |
+| `predictify-hybrid` | Configured oracle adapter: `get_pdata`, with `get_price` fallback | The adapter is expected to implement the Reflector-style interface and return meaningful price data. | `OracleClient::get_price_data` checks the oracle allowlist before either call. The factory rejects unsupported providers. This helper does not itself enforce price freshness or positivity; higher-level callers must apply any required policy. |
+| `oracles` | Registered oracle adapter: `capabilities` during registration | The admin-selected address is expected to implement the oracle capability interface. | `add_oracle` requires admin auth and accepts the address only if the call succeeds and its bitmap includes `GET_PRICE`. A failed or malformed capability call returns `OracleUnavailable`. |
+| `oracles` | Registered oracle adapter: `get_price`, `get_pdata`, and `is_live` | Each registered adapter is trusted to supply price/live data conforming to the expected interface. | Price and health methods verify registry membership first. `get_price_data` enforces configured maximum staleness for full data and does not accept a raw-price-only fallback as fresh data. Health checks require liveness; `check_oracle_health` also rejects non-positive prices. |
+| `resolution` | Configured markets contract: `version`, `get_market_for_resolution`, `resolve_ties`, and `resolve_market_with_outcomes` | The admin-configured address is expected to be the intended Markets contract. The version check detects unexpected interface/version changes, not malicious behavior by a same-version contract. | Integration addresses are set by the authenticated admin. Tie resolution checks admin auth, initialization, valid non-empty unique outcomes, and the live version against the recorded version. Oracle resolution verifies market existence/state, creator identity, end time, cooldown, and winner bounds before committing through Markets. |
+| `resolution` | Configured oracle registry/result contract: `list_oracles` and `get_result` | The admin-configured address is trusted to report registered oracle addresses and results. | `resolve_market_with_oracles` checks the supplied oracle is in `list_oracles`. The standard resolution path uses the configured oracle directly. Returned winners are checked for non-empty, unique, in-range values before the market update. |
 
-The registry stores oracle addresses in its `OracleList`. Adding and removing
-entries requires the configured admin's authorization. Adding an oracle also
-calls its `capabilities()` entrypoint and only registers it when the response
-advertises `GET_PRICE`. Thus registered oracle contracts are trusted to return
-their advertised behavior; the registry does not audit or pin their code.
+## Configuration and trust boundaries
 
-| Caller entrypoint / helper | Remote entrypoint | Trust and checks before invocation |
-|---|---|---|
-| `add_oracle` | `capabilities()` | The registry admin must authorize the change. The call is fallible; the oracle is stored only if the response is valid and includes `GET_PRICE`. |
-| `oracle_is_live` (used by `is_oracle_healthy` and `check_oracle_health`) | `is_live()` | The calling entrypoint first confirms the address is in `OracleList`. A missing/false response is treated as not live. The registry assumes the registered provider truthfully reports liveness. |
-| `get_price` | `get_price(feed_id)` | The address must be in `OracleList`; a missing response becomes `OracleUnavailable`. The returned price is otherwise supplied by the trusted oracle. |
-| `get_price_data` | `get_pdata(feed_id)` | The address must be in `OracleList`. Returned data is checked against the configured maximum age. If full data is absent, `get_price(feed_id)` is queried to distinguish stale/unavailable data; raw price is not accepted as fresh data here. |
-| `is_oracle_healthy` | `get_pdata(feed_id)` | The address must be registered and report live. Data older than the configured maximum age is unhealthy; future publication times are not rejected by the current saturating-age calculation. |
+- Admin authorization protects the integration and token-address configuration
+  described above. A compromised admin can still point a caller at a malicious
+  contract.
+- Registry membership and provider capability checks constrain oracle adapter
+  selection, but do not prove the adapter's implementation is honest.
+- A contract version check is an interface-integrity guard, not a code-hash
+  attestation.
+- Token addresses are treated as trusted configuration. Where an asset registry
+  is available, callers should use its validation before invoking the token
+  helpers; the helper methods are not a substitute for that validation.
+- Cross-contract failures that are not explicitly handled propagate as a
+  transaction failure. `oracles.add_oracle` is the notable optional probe: it
+  converts capability-call failure into `OracleUnavailable`.
 
-`check_oracle_health` uses `get_price_data`, so its external calls and checks are
-the same as the `get_price_data` row after the registered-address and liveness
-checks.
+## Maintenance
 
-## Resolution
-
-The standard resolution path trusts the markets and oracle addresses configured
-by its admin through `set_integrations`. That setter stores addresses but does
-not itself verify their code or behavior. The tie-resolution path reads a
-separate markets address and expected version from instance storage.
-
-| Caller entrypoint | Remote entrypoint | Trust and checks before invocation |
-|---|---|---|
-| `resolve_market_with_oracles` | Oracle registry `list_oracles()` | The resolver must authorize the call. The supplied oracle must be present in the configured registry's returned list before resolution continues. |
-| `resolve_market_with_ties` | Markets `version()` (via the `call_markets_version` reference) | The admin must authorize the call; outcomes must be non-empty and unique. The returned live version is compared with `ExpectedMarketsVersion` before `resolve_ties` is invoked. The helper reference has no implementation in the current workspace, so the exact failure handling and call mechanics are not documented here. |
-| `resolve_market_with_ties` | Markets `resolve_ties(market_id, outcomes)` | Invoked only after the admin check, outcome checks, and markets-version comparison. The markets contract remains trusted to enforce its own state and authorization rules. |
-| `resolve_with_oracle` | Markets `get_market_for_resolution(market_id)` | Uses the stored markets address. The response must exist; resolution checks resolved/cancelled state, creator identity, end time, and cooldown before committing. |
-| `resolve_with_oracle` | Oracle `get_result(market_id)` | Uses a configured oracle address, or an oracle previously checked against the registry by `resolve_market_with_oracles`. The returned winner list must exist and pass range, uniqueness, and count validation. `resolve_market` relies on the configured oracle being trusted. |
-| `resolve_with_oracle` | Markets `resolve_market_with_outcomes(resolver, market_id, winners)` | Invoked after market, resolver, time, cooldown, and oracle-result validation. Failure traps the transaction, rolling back the invocation. |
-
-## Predictify hybrid oracle integration
-
-`OracleRegistry` maintains an admin-managed allowlist. Its current behavior
-allows any address when the list is empty; once populated, only listed
-addresses pass the gate. The approved provider is trusted to supply price data.
-
-| Caller method | Remote entrypoint | Trust and checks before invocation |
-|---|---|---|
-| `OracleClient::get_price_data` | `get_pdata(feed_id)` | `require_oracle_allowed` is checked first. If full price data is unavailable, the method falls back to `get_price`. It does not independently enforce a freshness threshold on the full response. |
-| `OracleClient::get_price_data` | `get_price(feed_id)` | Uses the same allowlist check. A returned raw price is wrapped with the current ledger timestamp; if no price is returned, the method returns `OracleUnavailable`. |
-
-## Trust boundaries and limitations
-
-- Admin authorization protects registry membership and configured integration
-  addresses; it does not prove that an external contract is safe.
-- Oracle response validation is specific to each caller. In particular,
-  Predictify hybrid's `OracleClient` does not apply the registry's stale-price
-  checks.
-- Soroban transaction atomicity rolls back earlier state changes when a later
-  invoked contract traps, but it does not remove the need to validate external
-  return values and authorization assumptions.
-- The resolution source references `call_markets_version` but contains no
-  definition for it in this workspace revision, and no setter for
-  `ExpectedMarketsVersion` is present. Confirm that integration before relying
-  on the version-check path.
+When adding a production `invoke_contract` call or generated client call, update
+the call map with the destination, the trusted configuration source, and the
+validation/authentication performed before the invocation.

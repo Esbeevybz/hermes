@@ -14,11 +14,14 @@
 //! - [`OraclesContract::version`] — contract version number
 //! - [`OraclesContract::list_oracles`] — enumerate registered oracles
 //! - [`OraclesContract::get_price`] — fetch a raw price from an oracle
+//! - [`OraclesContract::get_median_price`] — aggregate registered oracle prices
 //! - [`OraclesContract::get_price_data`] — fetch full price data from an oracle
 //! - [`OraclesContract::is_oracle_healthy`] — check liveness and price freshness
 //! - [`OraclesContract::check_oracle_health`] — check liveness and feed readiness
 //! - [`OraclesContract::submit_market_result`] — submit an authenticated market result
 //! - [`OraclesContract::get_result`] — return a unanimous submitted market result
+
+extern crate alloc;
 
 pub mod views;
 
@@ -308,6 +311,48 @@ impl OraclesContract {
             soroban_sdk::vec![&env, feed_id.into_val(&env)],
         );
         price.ok_or(Error::OracleUnavailable)
+    }
+
+    /// Fetch prices from every registered oracle and return their median.
+    ///
+    /// Each registered oracle contributes one value, including duplicate
+    /// prices. An empty registry returns `OracleNoConsensus`; if any oracle
+    /// cannot provide a price, the operation returns `OracleUnavailable`.
+    pub fn get_median_price(env: Env, feed_id: String) -> Result<i128, Error> {
+        let list = load_oracle_list(&env);
+        if list.is_empty() {
+            return Err(Error::OracleNoConsensus);
+        }
+
+        let mut prices = alloc::vec::Vec::new();
+        for oracle in list.iter() {
+            let price: Option<i128> = env.invoke_contract(
+                &oracle,
+                &symbol_short!("get_price"),
+                soroban_sdk::vec![&env, feed_id.clone().into_val(&env)],
+            );
+            prices.push(price.ok_or(Error::OracleUnavailable)?);
+        }
+
+        prices.sort_unstable();
+        let middle = prices.len() / 2;
+        if prices.len() % 2 == 1 {
+            Ok(prices[middle])
+        } else {
+            let lower = prices[middle - 1];
+            let upper = prices[middle];
+            let median = if (lower < 0) != (upper < 0) {
+                (lower + upper) / 2
+            } else {
+                let midpoint = lower + (upper - lower) / 2;
+                if lower < 0 && lower % 2 != upper % 2 {
+                    midpoint + 1
+                } else {
+                    midpoint
+                }
+            };
+            Ok(median)
+        }
     }
 
     /// Fetch full price data from a registered oracle, falling back to its

@@ -1,14 +1,14 @@
 # Fuzz Targets Quick Reference
 
-## Run from the repository root
+## Run the fuzz suite
 
-Run every registered fuzz target for up to 60 seconds:
+Run every registered fuzz target for 60 seconds each, sequentially:
 
 ```bash
 make fuzz-all
 ```
 
-Run all registered targets for one contract:
+Run all fuzz targets for one contract:
 
 ```bash
 make fuzz-disputes
@@ -20,33 +20,25 @@ make fuzz-predictify-hybrid
 make fuzz-resolution
 ```
 
-Each invocation uses `cargo +nightly fuzz` and is limited to 60 seconds by
-default. Set `FUZZ_TIMEOUT` to override the duration, for example
-`make fuzz-all FUZZ_TIMEOUT=10s`. A target that reaches its time limit is
-considered a successful bounded run; other non-zero exits still fail the make
-target.
+These targets require `cargo-fuzz` and the nightly Rust toolchain. Each run
+uses `-max_total_time=60`.
 
 ## Registered targets
 
-| Contract | Targets |
-|----------|---------|
-| disputes | `main` |
-| fees | `main`, `collect_fees` |
-| markets | `place_bet`, `claim_winnings` |
-| monitor | `cap_sequence` |
-| oracles | `main` |
-| predictify-hybrid | `market_lifecycle`, `betting_payout`, `dispute_escalation` |
-| resolution | `main` |
+| Contract | Target | Source |
+|----------|--------|--------|
+| disputes | `main` | `contracts/disputes/fuzz/targets/main.rs` |
+| fees | `main` | `contracts/fees/fuzz/targets/main.rs` |
+| fees | `collect_fees` | `contracts/fees/fuzz/targets/collect_fees.rs` |
+| markets | `place_bet` | `contracts/markets/fuzz/targets/place_bet.rs` |
+| markets | `claim_winnings` | `contracts/markets/fuzz/targets/claim_winnings.rs` |
+| monitor | `cap_sequence` | `contracts/monitor/fuzz/targets/cap_sequence.rs` |
+| oracles | `main` | `contracts/oracles/fuzz/targets/main.rs` |
+| predictify-hybrid | `market_lifecycle` | `contracts/predictify-hybrid/fuzz/targets/market_lifecycle.rs` |
+| predictify-hybrid | `betting_payout` | `contracts/predictify-hybrid/fuzz/targets/betting_payout.rs` |
+| predictify-hybrid | `dispute_escalation` | `contracts/predictify-hybrid/fuzz/targets/dispute_escalation.rs` |
+| resolution | `main` | `contracts/resolution/fuzz/targets/main.rs` |
 
-These are the executable targets registered in each `contracts/<contract>/fuzz/Cargo.toml`.
-`contracts/predictify-hybrid/fuzz/targets/resolve.rs` documents a proptest
-implementation but does not contain a cargo-fuzz target and is not included.
-
-## Prerequisites
-
-- Rust nightly toolchain
-- `cargo-fuzz` (`cargo install cargo-fuzz`)
-- GNU `timeout`
-
-Additional target-specific descriptions for markets and fees are in
-[`FUZZ_TARGETS_IMPLEMENTATION.md`](./FUZZ_TARGETS_IMPLEMENTATION.md).
+`contracts/predictify-hybrid/fuzz/targets/resolve.rs` is a placeholder without
+a `fuzz_target!` entry point and is therefore not registered as a runnable
+target.

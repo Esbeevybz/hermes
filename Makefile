@@ -1,7 +1,4 @@
-FUZZ_CONTRACTS := disputes fees markets monitor oracles predictify-hybrid resolution
-FUZZ_TIMEOUT ?= 60s
-
-.PHONY: test deploy-testnet verify-contract-sync fuzz-all $(addprefix fuzz-,$(FUZZ_CONTRACTS))
+.PHONY: test deploy-testnet verify-contract-sync fuzz-all fuzz-disputes fuzz-fees fuzz-markets fuzz-monitor fuzz-oracles fuzz-predictify-hybrid fuzz-resolution
 
 test:
 	cargo test --workspace
@@ -17,29 +14,36 @@ verify-contract-sync:
 	@test -n "$(PRODUCTION_CONTRACT_ID)" || (echo "PRODUCTION_CONTRACT_ID is required" >&2; exit 2)
 	CONTRACT="$(CONTRACT)" STAGING_CONTRACT_ID="$(STAGING_CONTRACT_ID)" PRODUCTION_CONTRACT_ID="$(PRODUCTION_CONTRACT_ID)" STAGING_NETWORK="$(or $(STAGING_NETWORK),testnet)" PRODUCTION_NETWORK="$(or $(PRODUCTION_NETWORK),mainnet)" ./scripts/verify_contract_sync.sh
 
-fuzz-all: $(addprefix fuzz-,$(FUZZ_CONTRACTS))
+fuzz-all:
+	$(MAKE) --no-print-directory fuzz-disputes && \
+	$(MAKE) --no-print-directory fuzz-fees && \
+	$(MAKE) --no-print-directory fuzz-markets && \
+	$(MAKE) --no-print-directory fuzz-monitor && \
+	$(MAKE) --no-print-directory fuzz-oracles && \
+	$(MAKE) --no-print-directory fuzz-predictify-hybrid && \
+	$(MAKE) --no-print-directory fuzz-resolution
 
 fuzz-disputes:
-	@timeout "$(FUZZ_TIMEOUT)" cargo +nightly fuzz run --fuzz-dir contracts/disputes/fuzz main; status=$$?; [ "$$status" -eq 0 ] || [ "$$status" -eq 124 ]
+	cargo +nightly fuzz run --fuzz-dir contracts/disputes/fuzz main -- -max_total_time=60
 
 fuzz-fees:
-	@timeout "$(FUZZ_TIMEOUT)" cargo +nightly fuzz run --fuzz-dir contracts/fees/fuzz main; status=$$?; [ "$$status" -eq 0 ] || [ "$$status" -eq 124 ]
-	@timeout "$(FUZZ_TIMEOUT)" cargo +nightly fuzz run --fuzz-dir contracts/fees/fuzz collect_fees; status=$$?; [ "$$status" -eq 0 ] || [ "$$status" -eq 124 ]
+	cargo +nightly fuzz run --fuzz-dir contracts/fees/fuzz main -- -max_total_time=60
+	cargo +nightly fuzz run --fuzz-dir contracts/fees/fuzz collect_fees -- -max_total_time=60
 
 fuzz-markets:
-	@timeout "$(FUZZ_TIMEOUT)" cargo +nightly fuzz run --fuzz-dir contracts/markets/fuzz place_bet; status=$$?; [ "$$status" -eq 0 ] || [ "$$status" -eq 124 ]
-	@timeout "$(FUZZ_TIMEOUT)" cargo +nightly fuzz run --fuzz-dir contracts/markets/fuzz claim_winnings; status=$$?; [ "$$status" -eq 0 ] || [ "$$status" -eq 124 ]
+	cargo +nightly fuzz run --fuzz-dir contracts/markets/fuzz place_bet -- -max_total_time=60
+	cargo +nightly fuzz run --fuzz-dir contracts/markets/fuzz claim_winnings -- -max_total_time=60
 
 fuzz-monitor:
-	@timeout "$(FUZZ_TIMEOUT)" cargo +nightly fuzz run --fuzz-dir contracts/monitor/fuzz cap_sequence; status=$$?; [ "$$status" -eq 0 ] || [ "$$status" -eq 124 ]
+	cargo +nightly fuzz run --fuzz-dir contracts/monitor/fuzz cap_sequence -- -max_total_time=60
 
 fuzz-oracles:
-	@timeout "$(FUZZ_TIMEOUT)" cargo +nightly fuzz run --fuzz-dir contracts/oracles/fuzz main; status=$$?; [ "$$status" -eq 0 ] || [ "$$status" -eq 124 ]
+	cargo +nightly fuzz run --fuzz-dir contracts/oracles/fuzz main -- -max_total_time=60
 
 fuzz-predictify-hybrid:
-	@timeout "$(FUZZ_TIMEOUT)" cargo +nightly fuzz run --fuzz-dir contracts/predictify-hybrid/fuzz market_lifecycle; status=$$?; [ "$$status" -eq 0 ] || [ "$$status" -eq 124 ]
-	@timeout "$(FUZZ_TIMEOUT)" cargo +nightly fuzz run --fuzz-dir contracts/predictify-hybrid/fuzz betting_payout; status=$$?; [ "$$status" -eq 0 ] || [ "$$status" -eq 124 ]
-	@timeout "$(FUZZ_TIMEOUT)" cargo +nightly fuzz run --fuzz-dir contracts/predictify-hybrid/fuzz dispute_escalation; status=$$?; [ "$$status" -eq 0 ] || [ "$$status" -eq 124 ]
+	cargo +nightly fuzz run --fuzz-dir contracts/predictify-hybrid/fuzz market_lifecycle -- -max_total_time=60
+	cargo +nightly fuzz run --fuzz-dir contracts/predictify-hybrid/fuzz betting_payout -- -max_total_time=60
+	cargo +nightly fuzz run --fuzz-dir contracts/predictify-hybrid/fuzz dispute_escalation -- -max_total_time=60
 
 fuzz-resolution:
-	@timeout "$(FUZZ_TIMEOUT)" cargo +nightly fuzz run --fuzz-dir contracts/resolution/fuzz main; status=$$?; [ "$$status" -eq 0 ] || [ "$$status" -eq 124 ]
+	cargo +nightly fuzz run --fuzz-dir contracts/resolution/fuzz main -- -max_total_time=60
