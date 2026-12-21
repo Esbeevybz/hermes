@@ -1,5 +1,9 @@
 # Oracles Contract Storage
 
+This contract stores and queries registered oracle addresses; it does not
+aggregate oracle responses. For the median resolver's source quorum and
+price-drift formulas, see [quorum and drift](./quorum-and-drift.md).
+
 ## Persistent Storage
 
 | Key | Type | Description |
