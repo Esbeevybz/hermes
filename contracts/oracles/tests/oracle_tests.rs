@@ -49,6 +49,36 @@ impl MockOraclePriceOnly {
 }
 
 #[contract]
+pub struct MockOracleHighPrice;
+
+#[contractimpl]
+impl MockOracleHighPrice {
+    pub fn get_price(_env: Env, _feed_id: String) -> i128 {
+        50000
+    }
+}
+
+#[contract]
+pub struct MockOracleMaxPrice;
+
+#[contractimpl]
+impl MockOracleMaxPrice {
+    pub fn get_price(_env: Env, _feed_id: String) -> i128 {
+        i128::MAX
+    }
+}
+
+#[contract]
+pub struct MockOracleMinPrice;
+
+#[contractimpl]
+impl MockOracleMinPrice {
+    pub fn get_price(_env: Env, _feed_id: String) -> i128 {
+        i128::MIN
+    }
+}
+
+#[contract]
 pub struct MockOracleUnhealthy;
 
 #[contractimpl]
@@ -223,35 +253,97 @@ fn test_oracle_lifecycle_and_queries() {
 }
 
 #[test]
-fn test_quote_reads_preserve_registry_on_success_and_failure() {
+fn test_median_price_counts_duplicate_reporter_values() {
     let env = Env::default();
     env.mock_all_auths();
 
     let admin = Address::generate(&env);
     let contract_id = env.register(OraclesContract, ());
     let client = OraclesContractClient::new(&env, &contract_id);
-    let oracle = env.register(MockOracle, ());
-    let failing_oracle = env.register(MockOracleFailing, ());
-    let unregistered_oracle = Address::generate(&env);
+    let repeated_price = env.register(MockOracle, ());
+    let repeated_price_again = env.register(MockOracle, ());
+    let high_price = env.register(MockOracleHighPrice, ());
+
+    client.add_oracle(&admin, &repeated_price);
+    client.add_oracle(&admin, &repeated_price);
+    client.add_oracle(&admin, &repeated_price_again);
+    client.add_oracle(&admin, &high_price);
+
+    let feed = String::from_str(&env, "BTC/USD");
+    assert_eq!(client.list_oracles().len(), 3);
+    assert_eq!(client.get_median_price(&feed), 12345);
+}
+
+#[test]
+fn test_median_price_handles_duplicate_i128_max_values() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let contract_id = env.register(OraclesContract, ());
+    let client = OraclesContractClient::new(&env, &contract_id);
+    let max_price = env.register(MockOracleMaxPrice, ());
+    let max_price_again = env.register(MockOracleMaxPrice, ());
+
+    client.add_oracle(&admin, &max_price);
+    client.add_oracle(&admin, &max_price_again);
+
+    let feed = String::from_str(&env, "BTC/USD");
+    assert_eq!(client.get_median_price(&feed), i128::MAX);
+}
+
+#[test]
+fn test_median_price_handles_opposite_i128_boundaries() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let contract_id = env.register(OraclesContract, ());
+    let client = OraclesContractClient::new(&env, &contract_id);
+    let min_price = env.register(MockOracleMinPrice, ());
+    let max_price = env.register(MockOracleMaxPrice, ());
+
+    client.add_oracle(&admin, &min_price);
+    client.add_oracle(&admin, &max_price);
+
+    let feed = String::from_str(&env, "BTC/USD");
+    assert_eq!(client.get_median_price(&feed), 0);
+}
+
+#[test]
+fn test_median_price_rejects_empty_registry() {
+    let env = Env::default();
+    let contract_id = env.register(OraclesContract, ());
+    let client = OraclesContractClient::new(&env, &contract_id);
     let feed = String::from_str(&env, "BTC/USD");
 
-    client.add_oracle(&admin, &oracle);
-    client.add_oracle(&admin, &failing_oracle);
-
-    assert_eq!(client.get_price(&oracle, &feed), 12345);
     assert_eq!(
-        client.try_get_price(&failing_oracle, &feed),
+        client.try_get_median_price(&feed),
+        Err(Ok(Error::OracleNoConsensus))
+    );
+}
+
+#[test]
+fn test_median_price_failure_does_not_change_registry() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let contract_id = env.register(OraclesContract, ());
+    let client = OraclesContractClient::new(&env, &contract_id);
+    let valid_oracle = env.register(MockOracle, ());
+    let failing_oracle = env.register(MockOracleFailing, ());
+
+    client.add_oracle(&admin, &valid_oracle);
+    client.add_oracle(&admin, &failing_oracle);
+    let registry_before = client.list_oracles();
+
+    let feed = String::from_str(&env, "BTC/USD");
+    assert_eq!(
+        client.try_get_median_price(&feed),
         Err(Ok(Error::OracleUnavailable))
     );
-    assert_eq!(
-        client.try_get_price(&unregistered_oracle, &feed),
-        Err(Ok(Error::InvalidOracleConfig))
-    );
-
-    let registry = client.list_oracles();
-    assert_eq!(registry.len(), 2);
-    assert_eq!(registry.get(0).unwrap(), oracle);
-    assert_eq!(registry.get(1).unwrap(), failing_oracle);
+    assert_eq!(client.list_oracles(), registry_before);
 }
 
 #[test]
