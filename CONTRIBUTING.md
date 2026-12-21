@@ -9,17 +9,92 @@ testing requirements, and operational scripts you need to know about.
 - [Stellar CLI](https://developers.stellar.org/docs/tools/developer-tools/cli/install-stellar-cli)
 - `sha256sum` (standard on Linux; `brew install coreutils` on macOS)
 
+## Adding a Contract
+
+Create a crate directly under `contracts/`, with its Cargo package name matching
+the directory name (use lowercase kebab-case). The workspace's
+`contracts/*` member glob automatically registers these crates; no edit to the
+workspace member list is needed for a normal contract. Nested packages such as
+fuzz targets are not covered by that glob and must be added explicitly to the
+workspace in `Cargo.toml`.
+
+A contract crate should expose both a Rust library and a deployable WASM
+library. For example, `contracts/my-contract/Cargo.toml` can start with:
+
+```toml
+[package]
+name = "my-contract"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["lib", "cdylib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+```
+
+Add the implementation under `src/` and focused integration tests under
+`tests/`. Cargo discovers standard `tests/*.rs` files automatically; follow
+nearby contracts' existing test organization (commonly lifecycle,
+authorization-boundary, and error-stability tests). Keep public entrypoint
+names and storage keys/types compatible with existing clients unless the
+change includes an explicit migration.
+
+For each state-changing entrypoint, test a successful call and its resulting
+storage state. Test invalid inputs, missing/incorrect authorization, relevant
+numeric and collection boundaries, and failure paths; assert the contract's
+existing typed error rather than accepting a fallback success result. Check
+that a successful operation commits its state once and emits the documented
+event exactly when applicable. Use checked arithmetic and explicit limits for
+growing collections so boundary inputs cannot overflow, underflow, or grow
+state without bound.
+
+### Register and verify the crate
+
+The Cargo package name is the contract name used by project scripts. Verify
+Cargo discovers the new package, run its tests and formatting check, then build
+the WASM artifact:
+
+```bash
+CONTRACT=my-contract
+cargo metadata --no-deps --format-version 1
+cargo test -p "$CONTRACT"
+cargo fmt --all -- --check
+cargo build -p "$CONTRACT" --release --target wasm32v1-none
+```
+
+In the `cargo metadata` output, confirm that the package appears with the name
+in `CONTRACT`. The build artifact is
+`target/wasm32v1-none/release/my_contract.wasm` (Cargo replaces hyphens in the
+package name with underscores for the artifact filename).
+
+No separate registry entry is needed for deployment: the deployment and
+contract-sync scripts accept the Cargo package name through `CONTRACT`. If the
+new contract needs its own benchmark, benchmark CI job, or other contract-
+specific workflow, register it in the corresponding script or
+`.github/workflows/` file as well.
+
 ## Running Tests
 
 ```bash
 cargo test --workspace
 ```
 
-Auth boundary tests for individual contracts can be run with:
+Run a single contract's integration tests with:
 
 ```bash
-cargo test --test auth_boundary -- --nocapture
+cargo test -p my-contract
 ```
+
+For a specific integration-test target, use
+`cargo test -p my-contract --test auth_boundary -- --nocapture` (replace
+`auth_boundary` with the test target's filename without `.rs`).
 
 ## Verifying Contract Sync
 
