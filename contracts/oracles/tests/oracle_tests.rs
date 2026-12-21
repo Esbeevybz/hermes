@@ -167,6 +167,38 @@ fn test_oracle_lifecycle_and_queries() {
 }
 
 #[test]
+fn test_quote_reads_preserve_registry_on_success_and_failure() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let contract_id = env.register(OraclesContract, ());
+    let client = OraclesContractClient::new(&env, &contract_id);
+    let oracle = env.register(MockOracle, ());
+    let failing_oracle = env.register(MockOracleFailing, ());
+    let unregistered_oracle = Address::generate(&env);
+    let feed = String::from_str(&env, "BTC/USD");
+
+    client.add_oracle(&admin, &oracle);
+    client.add_oracle(&admin, &failing_oracle);
+
+    assert_eq!(client.get_price(&oracle, &feed), 12345);
+    assert_eq!(
+        client.try_get_price(&failing_oracle, &feed),
+        Err(Ok(Error::OracleUnavailable))
+    );
+    assert_eq!(
+        client.try_get_price(&unregistered_oracle, &feed),
+        Err(Ok(Error::InvalidOracleConfig))
+    );
+
+    let registry = client.list_oracles();
+    assert_eq!(registry.len(), 2);
+    assert_eq!(registry.get(0).unwrap(), oracle);
+    assert_eq!(registry.get(1).unwrap(), failing_oracle);
+}
+
+#[test]
 #[should_panic]
 fn test_add_oracle_requires_auth() {
     let env = Env::default();
