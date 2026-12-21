@@ -26,3 +26,7 @@ path = "tests/pause_behavior.rs"
 name = "err_stability"
 path = "tests/err_stability.rs"
 
+[[test]]
+name = "market_report_pagination"
+path = "tests/market_report_pagination.rs"
+

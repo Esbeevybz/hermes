@@ -43,6 +43,8 @@ pub use types::{DataKey, Report};
 
 use soroban_sdk::{contract, contractimpl, Address, Env, String};
 
+const MAX_REPORTS_PAGE_SIZE: u32 = 100;
+
 /// The Reporting contract.
 #[contract]
 pub struct ReportingContract;
@@ -171,6 +173,8 @@ impl ReportingContract {
         env.storage()
             .persistent()
             .set(&DataKey::NextReportId, &next_id);
+
+        events::emit_report_submitted(&env, market_id, report_id, &reporter);
 
         Ok(report_id)
     }
@@ -420,6 +424,48 @@ impl ReportingContract {
             .persistent()
             .get::<DataKey, Vec<u32>>(&DataKey::MarketReports(market_id))
             .unwrap_or_else(|| Vec::new(&env))
+    }
+
+    /// Retrieve a bounded page of report IDs associated with a market.
+    ///
+    /// Reports are returned in submission order. `start_index` is zero-based;
+    /// an index at or beyond the end of the list returns an empty vector.
+    /// `limit` must be between 1 and 100 inclusive.
+    ///
+    /// This read-only view does not require authentication.
+    ///
+    /// # Errors
+    ///
+    /// * [`ReportingError::InvalidPagination`] — `limit` is zero or greater
+    ///   than 100.
+    pub fn get_reports_by_market_paginated(
+        env: Env,
+        market_id: u32,
+        start_index: u32,
+        limit: u32,
+    ) -> Result<soroban_sdk::Vec<u32>, ReportingError> {
+        if limit == 0 || limit > MAX_REPORTS_PAGE_SIZE {
+            return Err(ReportingError::InvalidPagination);
+        }
+
+        let market_reports: soroban_sdk::Vec<u32> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::MarketReports(market_id))
+            .unwrap_or_else(|| soroban_sdk::Vec::new(&env));
+
+        let total = market_reports.len();
+        if start_index >= total {
+            return Ok(soroban_sdk::Vec::new(&env));
+        }
+
+        let end = core::cmp::min(start_index.saturating_add(limit), total);
+        let mut page = soroban_sdk::Vec::new(&env);
+        for index in start_index..end {
+            page.push_back(market_reports.get(index).ok_or(ReportingError::ReportNotFound)?);
+        }
+
+        Ok(page)
     }
 
     /// Retrieve a specific report by ID.

@@ -21,6 +21,7 @@ fn test_error_variant_stability() {
     assert_eq!(ReportingError::ReportNotFound as u32, 7);
     assert_eq!(ReportingError::DisputeNotFound as u32, 8);
     assert_eq!(ReportingError::InvalidNewOwner as u32, 9);
+    assert_eq!(ReportingError::InvalidPagination as u32, 10);
 }
 
 #[test]
@@ -35,4 +36,5 @@ fn test_debug_format_does_not_panic() {
     let _ = format!("{:?}", ReportingError::ReportNotFound);
     let _ = format!("{:?}", ReportingError::DisputeNotFound);
     let _ = format!("{:?}", ReportingError::InvalidNewOwner);
+    let _ = format!("{:?}", ReportingError::InvalidPagination);
 }
