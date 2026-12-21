@@ -46,6 +46,11 @@ pub struct Event {
     /// Resolution timeout in seconds after `end_time`.
     ///
     /// Automatic oracle resolution stops once `ledger.timestamp() >= end_time + resolution_timeout`.
+    ///
+    /// This duration uses ledger-time seconds. At the default of 86,400 seconds
+    /// (24 hours), ledger timestamp drift is negligible. Values below 300 seconds
+    /// are inadvisable because drift may represent a meaningful fraction of the
+    /// window. See `docs/TIMESTAMP_ASSUMPTIONS.md`.
     pub resolution_timeout: u64,
     /// Administrative address that created/manages the event
     pub admin: Address,

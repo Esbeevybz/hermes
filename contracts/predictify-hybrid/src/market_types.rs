@@ -144,6 +144,11 @@ pub struct Market {
     /// Resolution timeout in seconds after `end_time`.
     ///
     /// Automatic oracle resolution stops once `ledger.timestamp() >= end_time + resolution_timeout`.
+    ///
+    /// This duration uses ledger-time seconds. At the default of 86,400 seconds
+    /// (24 hours), ledger timestamp drift is negligible. Values below 300 seconds
+    /// are inadvisable because drift may represent a meaningful fraction of the
+    /// window. See `docs/TIMESTAMP_ASSUMPTIONS.md`.
     pub resolution_timeout: u64,
     /// Oracle result (set after market ends)
     pub oracle_result: Option<String>,
@@ -186,7 +191,13 @@ pub struct Market {
     pub min_pool_size: Option<i128>,
     /// Bet deadline (Unix timestamp). No bets accepted after this time. 0 = use end_time (no early cutoff).
     pub bet_deadline: u64,
-    /// Dispute window in seconds after end_time. Payouts allowed only after end_time + this period (or dispute resolved).
+    /// Dispute window in seconds after end_time.
+    ///
+    /// Payouts are allowed only after `end_time + dispute_window_seconds` has
+    /// passed (or the dispute is resolved). This duration uses ledger-time
+    /// seconds. At the default of 86,400 seconds, ledger timestamp drift is
+    /// negligible. Values below 3,600 seconds (1 hour) are inadvisable.
+    /// See `docs/TIMESTAMP_ASSUMPTIONS.md`.
     pub dispute_window_seconds: u64,
     /// Whether unclaimed winnings have already been swept for this market.
     /// Set to true after the first successful sweep to prevent double-crediting the treasury.

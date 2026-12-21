@@ -5,7 +5,11 @@ use super::*;
 // ===== MULTISIG MANAGER =====
 
 /// Manages multisig/threshold approval for sensitive admin operations
-pub const THRESHOLD_ROTATION_DELAY: u64 = 86400; // 24 hours
+///
+/// Minimum ledger-time seconds before a threshold rotation can be confirmed.
+/// This 24-hour window is long enough that ledger timestamp drift is negligible.
+/// See `docs/TIMESTAMP_ASSUMPTIONS.md`.
+pub const THRESHOLD_ROTATION_DELAY: u64 = 86_400; // 24 hours
 
 /// Pending threshold update for two-phase commit
 #[derive(Clone, Debug)]
