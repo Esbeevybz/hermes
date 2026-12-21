@@ -22,6 +22,7 @@ table is the audit surface for admin access.
 | `get_admin_cooldown(env)` | None — read-only view. | No | `u64` (`0` when unset or explicitly disabled) |
 | `check_admin_cooldown(env, admin, function_name)` | `admin.require_auth()` **and** `admin` must equal the stored admin. | Yes — `DataKey::AdminLastAction(function_name)` on success only | `Result<(), ContractError>` |
 | `propose_ownership(env, current_admin, new_admin)` | `current_admin.require_auth()` **and** `current_admin` must equal the stored admin. | Yes — `DataKey::PendingOwnership` (persistent) | `Result<(), ContractError>` |
+| `transfer_ownership(env, current_admin, new_admin)` | Same authorization and validation as `propose_ownership`. Compatibility alias; it stages the transfer and does not immediately change the admin. | Yes — `DataKey::PendingOwnership` (persistent) | `Result<(), ContractError>` |
 | `accept_ownership(env, new_admin)` | `new_admin.require_auth()` **and** it must match the pending address. | Yes — updates `DataKey::Admin` and removes the pending proposal | `Result<(), ContractError>` |
 | `pending_ownership(env)` | None — read-only view. | No | `Option<PendingOwnership>` |
 | `cancel_ownership_transfer(env, current_admin)` | `current_admin.require_auth()` **and** `current_admin` must equal the stored admin. | Yes — removes `DataKey::PendingOwnership` | `Result<(), ContractError>` |
@@ -46,6 +47,8 @@ table is the audit surface for admin access.
   `transfer_ownership` is retained as a compatibility alias for
   `propose_ownership`; it does not immediately change ownership. The current
   admin may replace or cancel a pending proposal.
+- The **proposed admin** has no admin capabilities until the timelock expires
+  and that address successfully calls `accept_ownership`.
 
 ### Signatures
 
@@ -57,6 +60,7 @@ pub fn disable_admin_cooldown(env: Env, admin: Address) -> Result<(), ContractEr
 pub fn get_admin_cooldown(env: Env) -> u64
 pub fn check_admin_cooldown(env: Env, admin: Address, function_name: Symbol) -> Result<(), ContractError>
 pub fn propose_ownership(env: Env, current_admin: Address, new_admin: Address) -> Result<(), ContractError>
+pub fn transfer_ownership(env: Env, current_admin: Address, new_admin: Address) -> Result<(), ContractError>
 pub fn accept_ownership(env: Env, new_admin: Address) -> Result<(), ContractError>
 pub fn pending_ownership(env: Env) -> Option<PendingOwnership>
 pub fn cancel_ownership_transfer(env: Env, current_admin: Address) -> Result<(), ContractError>
