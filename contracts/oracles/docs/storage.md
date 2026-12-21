@@ -1,8 +1,8 @@
 # Oracles Contract Storage
 
-## Instance Storage
-
-The contract does not currently store any keys in instance storage.
+This contract stores and queries registered oracle addresses; it does not
+aggregate oracle responses. For the median resolver's source quorum and
+price-drift formulas, see [quorum and drift](./quorum-and-drift.md).
 
 ## Persistent Storage
 
