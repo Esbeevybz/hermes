@@ -19,7 +19,7 @@
 //! |----:|-----------------------|------------------------------------------------------|
 //! |   0 | `GET_PRICE`           | `get_price(oracle, feed)` entrypoint present         |
 //! |   1 | `GET_PRICE_DATA`      | `get_price_data(oracle, feed)` entrypoint present    |
-//! |   2 | `IS_ORACLE_HEALTHY`   | `is_oracle_healthy(oracle)` entrypoint present       |
+//! |   2 | `IS_ORACLE_HEALTHY`   | `is_oracle_healthy(oracle, feed_id)` checks liveness and freshness |
 //! |   3 | `ORACLE_REGISTRY`     | `add_oracle` / `remove_oracle` / `list_oracles` present |
 //! |   4 | `CONFIDENCE_INTERVAL` | `OraclePriceData.confidence` field is populated      |
 //! |   5 | `PRICE_EXPONENT`      | `OraclePriceData.exponent` field is populated        |
@@ -35,6 +35,16 @@
 //! capability *deltas* across upgrades without false-positives.
 
 /// Named bit-flag constants for oracle contract capabilities.
+///
+/// This unit struct is a namespace, not a typed flag set. The contract returns
+/// a `u64` bitmap as its stable ABI, which lets older clients inspect known
+/// bits while preserving unknown bits introduced by future versions. Changing
+/// the return type would change that ABI; wrapping the constants locally would
+/// still require conversion at the contract boundary.
+///
+/// Callers may combine these constants into masks, but such masks are only
+/// client-side checks: the contract emits [`SUPPORTED_CAPABILITIES`] and does
+/// not accept arbitrary capability combinations as input.
 ///
 /// Each constant is a power-of-two `u64` that can be combined with `|` to
 /// form a bitmap, and isolated with `&` to test a specific capability.
@@ -62,10 +72,11 @@ impl CapabilityFlag {
     /// containing price, publish time, confidence interval, and exponent.
     pub const GET_PRICE_DATA: u64 = 1 << 1;
 
-    /// Bit 2 — `is_oracle_healthy(oracle)` entrypoint is present.
+    /// Bit 2 — `is_oracle_healthy(oracle, feed_id)` checks liveness and freshness.
     ///
     /// When set, callers may query whether a registered oracle reports
-    /// itself as live.
+    /// itself as live and provides price data within the configured staleness
+    /// threshold.
     pub const IS_ORACLE_HEALTHY: u64 = 1 << 2;
 
     /// Bit 3 — Oracle registry management is present.

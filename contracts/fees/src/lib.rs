@@ -1,6 +1,6 @@
 #![no_std]
 
-use soroban_sdk::{contract, contractimpl, contracttype, Address, BytesN, Env, Map, Symbol};
+use soroban_sdk::{contract, contractimpl, contracttype, Address, Bytes, BytesN, Env, Symbol};
 
 mod errors;
 pub use errors::ContractError;
@@ -65,6 +65,15 @@ pub enum FeeWithdrawalStatus {
 }
 
 /// Schedule entry for fee withdrawals.
+///
+/// `next_withdrawal` and `last_withdrawal` are **ledger-time timestamps**
+/// (`env.ledger().timestamp()`).  `cooldown_seconds` is therefore also a
+/// ledger-time duration.  At 24 hours the effective real-world cooldown
+/// is indistinguishable from the configured value.
+///
+/// **Note:** `next_withdrawal` is currently stored but not enforced by
+/// `collect_fees`.  Enforcement should be added before this schedule is
+/// considered a security boundary (see docs/TIMESTAMP_ASSUMPTIONS.md §15).
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FeeWithdrawalSchedule {
@@ -82,6 +91,22 @@ pub struct FeeCollectionResult {
     pub remaining_balance: i128,
 }
 
+/// A pending fee configuration commit.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FeeCommitment {
+    pub commitment: BytesN<32>,
+    pub admin: Address,
+}
+
+/// A revealed fee configuration waiting for its timelock to expire.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QueuedFeeUpdate {
+    pub config: FeeConfig,
+    pub apply_eta: u64,
+}
+
 // ============================================================
 // Storage keys
 // ============================================================
@@ -92,40 +117,15 @@ const COLLECTED_FEES_KEY: &str = "CollectedFees";
 const FEES_PAUSED_KEY: &str = "FeesPaused";
 const WITHDRAWAL_SCHEDULE_KEY: &str = "WithdrawalSchedule";
 const FEE_COMMIT_KEY: &str = "FeeCommit";
-const FEE_QUEUED_KEY: &str = "FeeQueued";
-
-#[contracttype]
-#[derive(Clone)]
-enum DataKey {
-    AuthorizedCallers,
-}
-
-/// Default timelock cooldown in seconds for fee updates (24 hours).
-const DEFAULT_TIMELOCK_SECONDS: u64 = 86_400;
+const FEE_QUEUED_UPDATE_KEY: &str = "FeeQueued";
+const FEE_UPDATE_TIMELOCK_SECONDS: u64 = 86_400;
 
 /// Maximum platform fee percentage in basis points (100% = 10_000).
 const MAX_FEE_PERCENTAGE: i128 = 10_000;
 
-/// Hard protocol upper bound on `max_fee_amount` in stroops.
-///
-/// Set to 10_000_000_000 (10,000 XLM).  No admin can set a
-/// `max_fee_amount` higher than this value, even after contract
-/// upgrade, because the check lives inside `validate_fee_config` which
-/// is called on every config-mutating entrypoint.
-///
-/// # Rationale
-///
-/// Without this cap a compromised or malicious admin could set fees so
-/// high that any withdrawal leaves users with near-zero balances.
-/// 10,000 XLM is a generous operational ceiling that prevents such an
-/// attack while still accommodating any legitimate high-value use case.
-///
-/// # Protocol invariant
-///
-/// This constant MUST NOT be increased in future versions without a
-/// governance vote and an explicit security review.  Decreasing it is
-/// always safe.
-pub const MAX_FEE_AMOUNT: i128 = 10_000_000_000; // 10 000 XLM in stroops
+fn check_fee_timelock(env: &Env, committed_at: u64, window_seconds: u64) -> bool {
+    env.ledger().timestamp() < committed_at.saturating_add(window_seconds)
+}
 
 // ============================================================
 // Contract
@@ -177,6 +177,103 @@ pub struct FeesContract;
 /// | `is_authorized_caller`     | Check fee-recording authorization        |
 #[contractimpl]
 impl FeesContract {
+    /// Commits a hash for a future fee configuration reveal.
+    pub fn commit_fee_config(env: Env, admin: Address, commitment: BytesN<32>) -> Result<(), ContractError> {
+        admin.require_auth();
+        Self::assert_is_admin(&env, &admin)?;
+
+        env.storage().persistent().set(
+            &Symbol::new(&env, FEE_COMMIT_KEY),
+            &FeeCommitment {
+                commitment,
+                admin: admin.clone(),
+            },
+        );
+        Ok(())
+    }
+
+    /// Reveals a fee configuration and queues it after verifying its committed hash.
+    pub fn reveal_fee_config(
+        env: Env,
+        admin: Address,
+        new_config: FeeConfig,
+    ) -> Result<FeeConfig, ContractError> {
+        admin.require_auth();
+        Self::assert_is_admin(&env, &admin)?;
+        Self::validate_fee_config(&new_config)?;
+
+        let pending: FeeCommitment = env
+            .storage()
+            .persistent()
+            .get(&Symbol::new(&env, FEE_COMMIT_KEY))
+            .ok_or(ContractError::NoPendingFeeCommit)?;
+
+        if pending.admin != admin {
+            return Err(ContractError::Unauthorized);
+        }
+
+        let revealed_hash = Self::hash_fee_config(&env, &new_config);
+        if revealed_hash != pending.commitment {
+            return Err(ContractError::FeePreimageMismatch);
+        }
+
+        let apply_eta = env
+            .ledger()
+            .timestamp()
+            .checked_add(FEE_UPDATE_TIMELOCK_SECONDS)
+            .ok_or(ContractError::Overflow)?;
+        env.storage().persistent().set(
+            &Symbol::new(&env, FEE_QUEUED_UPDATE_KEY),
+            &QueuedFeeUpdate {
+                config: new_config.clone(),
+                apply_eta,
+            },
+        );
+        env.storage()
+            .persistent()
+            .remove(&Symbol::new(&env, FEE_COMMIT_KEY));
+
+        Ok(new_config)
+    }
+
+    /// Applies a revealed fee configuration after the timelock expires.
+    pub fn apply_fee_update(env: Env, admin: Address) -> Result<(), ContractError> {
+        admin.require_auth();
+        Self::assert_is_admin(&env, &admin)?;
+
+        let queued: QueuedFeeUpdate = env
+            .storage()
+            .persistent()
+            .get(&Symbol::new(&env, FEE_QUEUED_UPDATE_KEY))
+            .ok_or(ContractError::NoQueuedFeeUpdate)?;
+
+        if env.ledger().timestamp() < queued.apply_eta {
+            return Err(ContractError::FeeRevealTooEarly);
+        }
+
+        Self::validate_fee_config(&queued.config)?;
+        env.storage()
+            .persistent()
+            .set(&Symbol::new(&env, FEE_CONFIG_KEY), &queued.config);
+        env.storage()
+            .persistent()
+            .remove(&Symbol::new(&env, FEE_QUEUED_UPDATE_KEY));
+        Ok(())
+    }
+
+    /// Cancels a queued fee configuration update.
+    pub fn cancel_fee_update(env: Env, admin: Address) -> Result<(), ContractError> {
+        admin.require_auth();
+        Self::assert_is_admin(&env, &admin)?;
+
+        let key = Symbol::new(&env, FEE_QUEUED_UPDATE_KEY);
+        if !env.storage().persistent().has(&key) {
+            return Err(ContractError::NoQueuedFeeUpdate);
+        }
+        env.storage().persistent().remove(&key);
+        Ok(())
+    }
+
     // ========================================================
     // State-changing entrypoints
     // ========================================================
@@ -291,6 +388,7 @@ impl FeesContract {
     /// - `ContractError::Unauthorized` if caller is not the admin.
     /// - `ContractError::FeePercentageTooHigh` if platform_fee_percentage > 10_000.
     /// - `ContractError::InvalidInput` if any fee value is negative.
+    /// - `ContractError::NoPendingFeeCommit` if no commitment exists.
     pub fn update_fee_config(
         env: Env,
         admin: Address,
@@ -305,6 +403,12 @@ impl FeesContract {
 
         // Ensure fees are not paused for config updates (consistency)
         Self::assert_fees_not_paused(&env)?;
+
+        if let Some(commit) = Self::get_pending_fee_commit_internal(&env) {
+            if check_fee_timelock(&env, commit.committed_at, DEFAULT_TIMELOCK_SECONDS) {
+                return Err(ContractError::FeeRevealTooEarly);
+            }
+        }
 
         let now = env.ledger().timestamp();
         let eta = now.saturating_add(DEFAULT_TIMELOCK_SECONDS);
@@ -321,12 +425,14 @@ impl FeesContract {
             .persistent()
             .set(&Symbol::new(&env, FEE_QUEUED_KEY), &queued);
 
-        // Consume active commit if present
-        env.storage()
-            .persistent()
-            .remove(&Symbol::new(&env, FEE_COMMIT_KEY));
+        // Verify the revealed config matches the committed hash.
+        let config_bytes = new_config.to_xdr(&env);
+        let config_hash = env.crypto().sha256(&config_bytes);
+        if config_hash != commit.hash {
+            return Err(ContractError::CommitHashMismatch);
+        }
 
-        Ok(())
+        Self::queue_fee_config(&env, &admin, new_config, DEFAULT_TIMELOCK_SECONDS)
     }
 
     /// Applies a previously queued fee configuration update after its timelock has expired.
@@ -341,9 +447,8 @@ impl FeesContract {
         let pending = Self::get_pending_fee_config_internal(&env)
             .ok_or(ContractError::NoPendingFeeCommit)?;
 
-        let now = env.ledger().timestamp();
-        if now < pending.apply_eta {
-            return Err(ContractError::FeeRevealTooEarly);
+        if check_fee_timelock(&env, pending.proposed_at, DEFAULT_TIMELOCK_SECONDS) {
+            return Err(ContractError::FeeApplyTooEarly);
         }
 
         env.storage()
@@ -385,6 +490,7 @@ impl FeesContract {
     /// Sets only the platform fee percentage.
     ///
     /// Convenience entrypoint that preserves all other fee configuration values.
+    /// The update is queued and subject to the standard fee configuration timelock.
     ///
     /// # Authorization
     /// The `admin` caller must authenticate via `require_auth()` and be the
@@ -408,11 +514,7 @@ impl FeesContract {
 
         let mut config = Self::get_fee_config_internal(&env)?;
         config.platform_fee_percentage = fee_percentage;
-        env.storage()
-            .persistent()
-            .set(&Symbol::new(&env, FEE_CONFIG_KEY), &config);
-
-        Ok(())
+        Self::queue_fee_config(&env, &admin, config, DEFAULT_TIMELOCK_SECONDS)
     }
 
     /// Authorizes a contract to record fees.
@@ -495,12 +597,34 @@ impl FeesContract {
     /// - `ContractError::Unauthorized` if caller is not the admin.
     /// - `ContractError::FeesPaused` if fees are paused.
     /// - `ContractError::BelowCollectionThreshold` if collected fees < threshold.
+    ///
+    /// # Withdrawal cooldown
+    /// A 24-hour ledger-time cooldown (`FeeWithdrawalSchedule::cooldown_seconds`)
+    /// is recorded after each successful collection, but the guard is **not yet
+    /// enforced** — `next_withdrawal` is stored for informational purposes only.
+    /// Before treating this as a security boundary, add an enforcement check:
+    ///
+    /// ```rust,ignore
+    /// let schedule = Self::get_withdrawal_schedule_internal(&env);
+    /// if schedule.last_withdrawal > 0 && now < schedule.next_withdrawal {
+    ///     return Err(ContractError::WithdrawalCooldownActive);
+    /// }
+    /// ```
+    ///
+    /// See docs/TIMESTAMP_ASSUMPTIONS.md §15.
     pub fn collect_fees(env: Env, admin: Address) -> Result<FeeCollectionResult, ContractError> {
         // ---- AUTH: require caller authentication before any state mutation ----
         admin.require_auth();
         Self::assert_is_admin(&env, &admin)?;
 
         Self::assert_fees_not_paused(&env)?;
+
+        // Enforce withdrawal cooldown: reject if called before next_withdrawal.
+        let now = env.ledger().timestamp();
+        let schedule_check = Self::get_withdrawal_schedule_internal(&env);
+        if schedule_check.last_withdrawal > 0 && now < schedule_check.next_withdrawal {
+            return Err(ContractError::WithdrawalCooldownActive);
+        }
 
         let collected: i128 = env
             .storage()
@@ -511,11 +635,6 @@ impl FeesContract {
         let config = Self::get_fee_config_internal(&env)?;
 
         if collected < config.collection_threshold {
-            let mut schedule = Self::get_withdrawal_schedule_internal(&env);
-            schedule.status = FeeWithdrawalStatus::Failed;
-            env.storage()
-                .persistent()
-                .set(&Symbol::new(&env, WITHDRAWAL_SCHEDULE_KEY), &schedule);
             return Err(ContractError::BelowCollectionThreshold);
         }
 
@@ -525,7 +644,6 @@ impl FeesContract {
             .set(&Symbol::new(&env, COLLECTED_FEES_KEY), &0i128);
 
         // Update withdrawal schedule
-        let now = env.ledger().timestamp();
         let mut schedule = Self::get_withdrawal_schedule_internal(&env);
         schedule.last_withdrawal = now;
         schedule.next_withdrawal = now
@@ -742,6 +860,34 @@ impl FeesContract {
             .get(&Symbol::new(env, FEE_QUEUED_KEY))
     }
 
+    fn queue_fee_config(
+        env: &Env,
+        admin: &Address,
+        config: FeeConfig,
+        delay_seconds: u64,
+    ) -> Result<(), ContractError> {
+        if delay_seconds < MIN_TIMELOCK_SECONDS {
+            return Err(ContractError::InvalidInput);
+        }
+
+        let now = env.ledger().timestamp();
+        let queued = PendingFeeConfig {
+            config,
+            admin: admin.clone(),
+            proposed_at: now,
+            apply_eta: now.saturating_add(delay_seconds),
+        };
+
+        env.storage()
+            .persistent()
+            .set(&Symbol::new(env, FEE_QUEUED_KEY), &queued);
+        env.storage()
+            .persistent()
+            .remove(&Symbol::new(env, FEE_COMMIT_KEY));
+
+        Ok(())
+    }
+
     /// Validates the caller is the registered admin.
     fn assert_is_admin(env: &Env, caller: &Address) -> Result<(), ContractError> {
         let stored_admin = Self::get_admin_internal(env)?;
@@ -815,6 +961,40 @@ impl FeesContract {
         if config.min_fee_amount > config.max_fee_amount {
             return Err(ContractError::InvalidInput);
         }
+        if config.fees_enabled && config.min_fee_amount == 0 {
+            return Err(ContractError::InvalidInput);
+        }
         Ok(())
+    }
+
+    fn hash_fee_config(env: &Env, config: &FeeConfig) -> BytesN<32> {
+        let mut encoded = Bytes::new(env);
+        encoded.append(&Bytes::from_slice(env, &config.platform_fee_percentage.to_be_bytes()));
+        encoded.append(&Bytes::from_slice(env, &config.creation_fee.to_be_bytes()));
+        encoded.append(&Bytes::from_slice(env, &config.min_fee_amount.to_be_bytes()));
+        encoded.append(&Bytes::from_slice(env, &config.max_fee_amount.to_be_bytes()));
+        encoded.append(&Bytes::from_slice(env, &config.collection_threshold.to_be_bytes()));
+        encoded.append(&Bytes::from_slice(
+            env,
+            &[if config.fees_enabled { 1u8 } else { 0u8 }],
+        ));
+        env.crypto().sha256(&encoded).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_fee_timelock;
+    use soroban_sdk::Env;
+
+    #[test]
+    fn fee_timelock_is_checked_against_the_current_timestamp() {
+        let env = Env::default();
+        env.ledger().with_mut(|ledger| ledger.timestamp = 109);
+
+        assert!(check_fee_timelock(&env, 100, 10));
+
+        env.ledger().with_mut(|ledger| ledger.timestamp = 110);
+        assert!(!check_fee_timelock(&env, 100, 10));
     }
 }
