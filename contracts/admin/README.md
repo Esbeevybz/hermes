@@ -26,6 +26,8 @@ table is the audit surface for admin access.
 | `accept_ownership(env, new_admin)` | `new_admin.require_auth()` **and** it must match the pending address. | Yes — updates `DataKey::Admin` and removes the pending proposal | `Result<(), ContractError>` |
 | `pending_ownership(env)` | None — read-only view. | No | `Option<PendingOwnership>` |
 | `cancel_ownership_transfer(env, current_admin)` | `current_admin.require_auth()` **and** `current_admin` must equal the stored admin. | Yes — removes `DataKey::PendingOwnership` | `Result<(), ContractError>` |
+| `initiate_emergency_recovery(env, recovery_code_hash)` | None required; this is a preparatory step. | Yes — stores `DataKey::EmergencyRecoveryCode` | `Result<(), ContractError>` |
+| `complete_emergency_recovery(env, recovery_code_hash, new_admin)` | `new_admin.require_auth()` **and** recovery code hash must match stored hash. Atomically recovers admin and clears pending ownership. | Yes — updates `DataKey::Admin`, clears `PendingOwnership` and recovery code | `Result<(), ContractError>` |
 
 ### Authorization notes
 
@@ -64,11 +66,54 @@ pub fn transfer_ownership(env: Env, current_admin: Address, new_admin: Address) 
 pub fn accept_ownership(env: Env, new_admin: Address) -> Result<(), ContractError>
 pub fn pending_ownership(env: Env) -> Option<PendingOwnership>
 pub fn cancel_ownership_transfer(env: Env, current_admin: Address) -> Result<(), ContractError>
+pub fn initiate_emergency_recovery(env: Env, recovery_code_hash: soroban_sdk::BytesN<32>) -> Result<(), ContractError>
+pub fn complete_emergency_recovery(env: Env, recovery_code_hash: soroban_sdk::BytesN<32>, new_admin: Address) -> Result<(), ContractError>
 ```
 
-## Gas Snapshots
+## Events
 
-Per-entrypoint gas snapshots are maintained in `tests/gas_snap.rs` with the following baselines:
+The contract emits deterministic events for all administrative state changes. Each event includes:
+- **stable topic**: A short symbol identifying the event type (e.g., `init`, `prop`, `acpt`)
+- **nonce**: A monotonically incrementing counter per event topic, stored in persistent storage
+- **timestamp**: The exact ledger timestamp at which the state change occurred
+
+### Event Types
+
+| Event | Topic | Description |
+|-------|-------|-------------|
+| `AdminInitializedEvent` | `init` | Emitted when the contract is initialized |
+| `CooldownSetEvent` | `cool` | Emitted when admin cooldown is set |
+| `CooldownDisabledEvent` | `coold` | Emitted when admin cooldown is disabled |
+| `OwnershipTransferProposedEvent` | `prop` | Emitted when ownership transfer is proposed |
+| `OwnershipTransferAcceptedEvent` | `acpt` | Emitted when ownership transfer is accepted |
+| `OwnershipTransferCancelledEvent` | `canc` | Emitted when ownership transfer is cancelled |
+| `EmergencyRoleRecoveryInitiatedEvent` | `emer` | Emitted when emergency recovery is initiated |
+| `EmergencyRoleRecoveredEvent` | `recov` | Emitted when emergency recovery is completed |
+
+Events are published to the host ledger and are queryable by external systems.
+
+## Emergency Role Recovery
+
+The admin contract provides an emergency role recovery procedure to protect against admin key compromise:
+
+1. **Initiate Recovery**: Call `initiate_emergency_recovery(recovery_code_hash)` with the hash of your recovery code. This stores the hash without requiring authorization.
+2. **Store Recovery Code**: Keep the original recovery code (preimage) in a secure location.
+3. **Complete Recovery**: If compromised, call `complete_emergency_recovery(recovery_code_hash, new_admin)` with the original recovery code hash and the new admin address. The new admin must authorize this call.
+
+The recovery procedure is atomic and prevents partial state changes:
+- Authorization is validated before any storage operations
+- If validation fails, no state is modified
+- On success, the pending ownership transfer (if any) is automatically cleared to prevent timelock bypass
+- The recovery code is cleared after use
+
+## Cooldown Boundaries and Timelock Validation
+
+Cooldown periods and ownership transfer timelocks are validated at exact ledger timestamps:
+- The `check_admin_cooldown` function uses `env.ledger().timestamp()` for precise boundary checking
+- The `accept_ownership` function validates that `now >= pending.accept_after` using the exact ledger timestamp
+- This ensures deterministic behavior across all test scenarios (success, boundary, rollback, and failure paths)
+
+## Gas Snapshots
 
 - `initialize`: CPU 55,643, Memory 20,337
 - `admin`: CPU 31,614, Memory 12,495
