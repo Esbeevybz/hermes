@@ -1,111 +1,212 @@
-# Admin Contract Testing Notes
+# Testing Notes for Admin Contract Improvements
 
-## Test Organization
+## Running the Test Suite
 
-The `contracts/admin/tests/` directory contains four test modules:
-
-### 1. `err_stab.rs` - Error Stability
-- Verifies error discriminant values are stable (not changed)
-- Ensures error codes are unique
-- Prevents accidental error code conflicts
-
-### 2. `auth_boundary.rs` - Authorization Boundaries
-- Tests unauthorized caller rejection for all admin operations
-- Covers read-only entrypoint availability
-- Validates basic error cases without deep state verification
-
-### 3. `admin_lifecycle.rs` - Lifecycle Tests
-- Full workflow from initialization through ownership transfer
-- Tests reinitialization rejection
-- Validates old admin loses permissions after transfer
-- Tests self-transfer rejection
-
-### 4. `ownership_transfer_rollback.rs` - **NEW** Comprehensive Rollback Testing
-- 15 focused tests covering success, boundary, and failure paths
-- **State Rollback Verification**: Each failure test confirms no partial state changes
-- **Atomicity Testing**: Verifies state changes commit completely or not at all
-- **Boundary Conditions**: One-second-early tests, exact timelock testing
-- **Error Coverage**: All relevant error variants tested
-
-## Test Patterns Used
-
-### Setup Helper
-```rust
-fn setup(env: &Env) -> (AdminContractClient<'_>, Address) {
-    env.mock_all_auths();
-    let contract_id = env.register(AdminContract, ());
-    let client = AdminContractClient::new(env, &contract_id);
-    let admin = Address::generate(env);
-    client.initialize(&admin);
-    (client, admin)
-}
-```
-
-### Assertion Patterns
-- `assert_eq!(result, Ok(Ok(())), "clear message")` - Success assertions with descriptions
-- `assert_eq!(result, Err(Ok(ContractError::X)))` - Error variant verification
-- `assert!(condition, "state check message")` - State verification
-
-### Time Manipulation
-```rust
-env.ledger().with_mut(|ledger| {
-    ledger.timestamp = pending.accept_after;
-});
-```
-
-## Running Tests
-
-### All admin tests
+### All Tests
 ```bash
-cd contracts/admin
+cd /workspaces/hermes/contracts/admin
 cargo test
 ```
 
-### Specific test module
+### Individual Test Suites
+
+**Event Assertions** (Issue #539)
 ```bash
-cargo test --test ownership_transfer_rollback
+cargo test --test event_assertions
+```
+Tests that all administrative state changes emit deterministic events with stable topics, nonce, and ledger timestamp.
+
+**Cooldown Boundaries** (Issue #538)
+```bash
+cargo test --test cooldown_boundaries
+```
+Tests exact ledger timestamp validation for cooldown periods, including boundary conditions.
+
+**Emergency Recovery** (Issue #537)
+```bash
+cargo test --test emergency_recovery
+```
+Tests the emergency role recovery procedure, ensuring no partial state changes occur and pending ownership is cleared.
+
+**Timelock Integrity** (Issue #536)
+```bash
+cargo test --test timelock_integrity
+```
+Tests that ownership transfer timelocks cannot be bypassed through any entrypoint combination.
+
+**Error Stability** (Existing)
+```bash
+cargo test --test err_stab
+```
+Verifies error codes remain stable and unchanged.
+
+**Authorization Boundaries** (Existing)
+```bash
+cargo test --test auth_boundary
+```
+Tests authorization checks for all operations.
+
+**Admin Lifecycle** (Existing)
+```bash
+cargo test --test admin_lifecycle
+```
+Tests core admin functionality and state transitions.
+
+**Gas Snapshots** (Existing)
+```bash
+cargo test --test gas_snap
+```
+Verifies gas usage hasn't regressed beyond 5%.
+
+## Test Coverage by Issue
+
+### Issue #539: Event Assertions
+- ✓ Initialization event has deterministic fields (nonce, timestamp)
+- ✓ Cooldown set event includes seconds
+- ✓ Cooldown disabled event is emitted
+- ✓ Ownership transfer proposed event includes timelock info
+- ✓ Ownership transfer accepted event records both admins
+- ✓ Ownership transfer cancelled event records cancelled admin
+- ✓ Events use monotonic nonce per topic
+- ✓ Events include exact ledger timestamp
+- ✓ Failed operations do not emit events
+- ✓ Events persist across multiple state changes
+
+### Issue #538: Cooldown Boundaries
+- ✓ First action allowed immediately
+- ✓ Second action blocked before period expires
+- ✓ Second action allowed at exact boundary timestamp
+- ✓ Second action allowed after boundary
+- ✓ Failed cooldown checks don't update timestamp
+- ✓ Different functions have independent cooldowns
+- ✓ Ownership transfer validates at exact timestamp
+- ✓ Rollback scenario with zero timestamp
+- ✓ Disabled cooldown bypasses all checks
+
+### Issue #537: Emergency Recovery
+- ✓ Recovery initiation succeeds
+- ✓ Code hash verification required for completion
+- ✓ Correct code hash allows recovery
+- ✓ New admin authorization required
+- ✓ Emergency recovery clears pending ownership
+- ✓ Prevents timelock bypass via recovery
+- ✓ Recovery is atomic (all or nothing)
+- ✓ Recovery code is cleared after use (not reusable)
+- ✓ Multiple recovery sequences allowed
+- ✓ Recovery with pending ownership sequence
+- ✓ Recovery code override on re-initiation
+
+### Issue #536: Timelock Bypass Prevention
+- ✓ Re-proposal doesn't bypass timelock
+- ✓ Cancel/re-propose starts fresh timelock
+- ✓ Different new_admin doesn't bypass
+- ✓ Exact boundary enforcement
+- ✓ Multiple proposals (latest is active)
+- ✓ Cooldown doesn't affect timelock
+- ✓ Acceptance is one-time operation
+- ✓ Accepting before exact boundary fails
+- ✓ Every second before boundary rejected
+
+## Specific Test Scenarios
+
+### Boundary Testing
+The implementation includes edge cases for exact timestamp boundaries:
+- `1299` seconds: blocked (before `1300` boundary)
+- `1300` seconds: allowed (at exact boundary)
+- `1301` seconds: allowed (after boundary)
+
+### Atomic Operations
+Recovery operations test atomicity by:
+1. Validating all conditions first
+2. Updating storage only after validation
+3. Verifying that failed recovery leaves storage unchanged
+
+### Cooldown Independence
+Tests verify that:
+- Each function has its own cooldown counter
+- Multiple functions can be called in sequence
+- The cooldown for one function doesn't affect another
+
+### Timelock Mechanics
+Tests verify that:
+- Proposing to a new admin doesn't bypass existing timelock
+- Canceling and re-proposing starts a fresh timelock
+- The latest proposal is the active one
+- Timelocks are measured in exact seconds, not approximate periods
+
+## Common Test Patterns
+
+### Setting Ledger Timestamp
+```rust
+env.ledger().with_mut(|ledger| {
+    ledger.timestamp = 1000;
+});
 ```
 
-### Single test
-```bash
-cargo test --test ownership_transfer_rollback ownership_transfer_success_path -- --nocapture
+### Testing Expected Errors
+```rust
+assert_eq!(
+    client.try_some_operation(&arg),
+    Err(Ok(ContractError::ExpectedError))
+);
 ```
 
-### With output
-```bash
-cargo test -- --nocapture --test-threads=1
+### Testing Success
+```rust
+assert!(client.some_operation(&arg).is_ok());
 ```
 
-## Coverage Summary
+### Clearing Previous Events
+```rust
+env.events().all();  // Returns all events and implicitly clears state
+```
 
-| Category | Count | Examples |
-|----------|-------|----------|
-| Success Paths | 1 | Full proposal-to-acceptance flow |
-| Failure Paths | 8 | Unauthorized, missing proposal, etc. |
-| Boundary Tests | 4 | Exact timelock, one-second-early, multiple proposals |
-| Rollback Tests | 6 | State unchanged after failures |
+## Test Execution Order
 
-## Key Testing Principles
+Tests can run in any order. Each test:
+- Creates a fresh `Env::default()`
+- Registers a new contract instance
+- Sets up initial state as needed
+- Is completely independent
 
-1. **Atomicity**: State either fully commits or fully rolls back; no partial updates
-2. **Authorization**: Every mutating operation checks admin permission
-3. **Timelock**: Accepts must respect the OWNERSHIP_TRANSFER_TIMELOCK_SECONDS delay
-4. **Idempotence**: Calling the same operation twice with same inputs should have same effect
-5. **Error Clarity**: Each error variant maps to a specific invalid condition
+## Debugging Failed Tests
 
-## State to Verify on Failure
+If a test fails, check:
 
-After any failed operation, verify:
-- Current admin: `client.admin()` unchanged
-- Pending ownership: `client.pending_ownership()` is correct
-- Cooldown: `client.get_admin_cooldown()` unchanged
-- No side effects on unrelated state
+1. **Timestamp progression**: Is the ledger timestamp advancing correctly?
+   ```rust
+   env.ledger().with_mut(|ledger| {
+       ledger.timestamp = new_time;
+   });
+   ```
 
-## Integration Points
+2. **Authorization**: Are all required `require_auth()` calls satisfied?
+   - Use `env.mock_all_auths()` to bypass auth in tests
 
-The admin contract is used by other contracts for:
-- Authorization via `check_admin_cooldown`
-- Access control decisions based on `admin()` entrypoint
-- Coordinated admin transitions for multi-contract systems
+3. **Storage state**: Is the state being updated correctly?
+   - Use `client.pending_ownership()` to inspect state
+   - Use `client.admin()` to check the current admin
 
-Changes to ownership transfer must not affect these integration points.
+4. **Event emission**: Are events being published?
+   - Use `env.events().all()` to inspect events
+   - Verify nonce is incrementing
+
+## Performance Considerations
+
+Gas snapshot tests are maintained in `tests/gas_snap.rs` with:
+- Baseline CPU and memory measurements
+- 5% regression tolerance
+- Per-entrypoint isolation
+
+Event emission overhead is minimal:
+- Nonce increment: single storage operation
+- Event publication: standard Soroban mechanism
+- No additional validation required
+
+## Future Improvements
+
+Potential enhancements for consideration:
+1. Add event filtering/querying utilities
+2. Implement event replay/audit log
+3. Add multi-signature support for recovery
+4. Implement tiered recovery with multiple codes
